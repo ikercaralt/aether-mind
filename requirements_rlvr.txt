@@ -1,0 +1,11 @@
+pytest>=8.0.0
+ruff>=0.4.0
+mypy>=1.10.0
+tree-sitter>=0.21.3
+tree-sitter-cpp>=0.22.0
+tree-sitter-python>=0.21.0
+datasets>=2.19.0
+transformers>=4.41.0
+trl>=0.8.6
+peft>=0.11.1
+bitsandbytes>=0.43.1
