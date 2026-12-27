@@ -1,0 +1,43 @@
+PROPRIETARY AI & SOFTWARE LICENSE — ALL RIGHTS RESERVED
+Copyright (c) 2026 Iker Caralt Amaro (@ikercaralt)
+
+1. OWNERSHIP AND INTELLECTUAL PROPERTY
+This repository and all of its contents—including, without limitation, source code, neural network architectures, model weights and checkpoints (.pt, .bin, .safetensors), tokenizers (tokenizer.json), training pipelines, reinforcement learning environments, CAD-FEA algorithms, datasets, documentation, and user interfaces (collectively, the "AI System")—are the exclusive intellectual property of Iker Caralt Amaro ("Author"). All rights, title, and interest in and to the AI System are reserved solely by the Author.
+
+2. STRICT PROHIBITIONS
+Unless expressly authorized in writing by the Author through a separate signed agreement, you are strictly prohibited from:
+a) Copying, reproducing, downloading for execution, or duplicating any part of the AI System;
+b) Modifying, fine-tuning, adapting, translating, or creating derivative software or derivative AI models based upon the AI System;
+c) Using the AI System, its weights, or its outputs to train, distill, benchmark, or improve any other machine learning or artificial intelligence model;
+d) Distributing, publishing, hosting as an API/service, sublicensing, renting, selling, or transferring the AI System to any third party;
+e) Using the AI System, in whole or in part, for commercial, industrial, academic, research, or production purposes;
+f) Reverse engineering, extracting weights, or decompiling any component of the AI System.
+
+3. PUBLIC REPOSITORY VISIBILITY (GITHUB)
+Viewing or forking this repository on GitHub is permitted solely as governed by GitHub's Terms of Service for personal visual inspection. Public visibility of the repository does not grant any implied license, right, or permission to execute, train, infer, or integrate the AI System into any external project.
+
+4. DISCLAIMER OF WARRANTY
+THE AI SYSTEM IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, SAFETY, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE USE, OUTPUTS, OR INABILITY TO USE THE AI SYSTEM.
+
+---
+
+LICENCIA PROPIETARIA DE IA Y SOFTWARE — TODOS LOS DERECHOS RESERVADOS
+Copyright (c) 2026 Iker Caralt Amaro (@ikercaralt)
+
+1. PROPIEDAD INTELECTUAL
+Este repositorio y todo su contenido —incluyendo, sin limitación, el código fuente, arquitecturas de redes neuronales, pesos y checkpoints de modelos (.pt, .bin, .safetensors), tokenizadores (tokenizer.json), pipelines de entrenamiento, entornos de aprendizaje por refuerzo, algoritmos CAD-FEA, conjuntos de datos, documentación e interfaces de usuario (en adelante, el "Sistema de IA")— son propiedad intelectual exclusiva de Iker Caralt Amaro (en adelante, el "Autor"). Todos los derechos sobre el Sistema de IA pertenecen única y exclusivamente al Autor.
+
+2. PROHIBICIONES ESTRICTAS
+Salvo autorización previa, expresa y por escrito del Autor mediante un acuerdo firmado, queda terminantemente prohibido:
+a) Copiar, reproducir, descargar para su ejecución o duplicar cualquier parte del Sistema de IA;
+b) Modificar, ajustar (fine-tuning), adaptar o crear software derivado o modelos de IA derivados basados en el Sistema de IA;
+c) Utilizar el Sistema de IA, sus pesos o sus resultados (outputs) para entrenar, destilar, evaluar (benchmark) o mejorar cualquier otro modelo de aprendizaje automático o inteligencia artificial;
+d) Distribuir, publicar, alojar como API o servicio, sublicenciar, alquilar, vender o transferir el Sistema de IA a terceros;
+e) Utilizar el Sistema de IA, total o parcialmente, con fines comerciales, industriales, académicos, de investigación o de producción;
+f) Realizar ingeniería inversa, extraer pesos o descompilar cualquier componente del Sistema de IA.
+
+3. VISIBILIDAD EN REPOSITORIOS PÚBLICOS (GITHUB)
+La visualización o bifurcación (fork) de este repositorio en GitHub está sujeta exclusivamente a los Términos de Servicio de GitHub para fines de inspección visual personal. La visibilidad pública del código no otorga ninguna licencia implícita ni permiso para ejecutar, entrenar, realizar inferencias o integrar el Sistema de IA en proyectos externos.
+
+4. EXENCIÓN DE RESPONSABILIDAD
+EL SISTEMA DE IA SE ENTREGA "TAL CUAL", SIN GARANTÍA DE NINGÚN TIPO, EXPRESA O IMPLÍCITA. EN NINGÚN CASO EL AUTOR SERÁ RESPONSABLE DE NINGÚN RECLAMO, DAÑO O RESPONSABILIDAD DERIVADA DEL USO, LAS SALIDAS GENERADAS O LA IMPOSIBILIDAD DE USO DEL SISTEMA DE IA.
