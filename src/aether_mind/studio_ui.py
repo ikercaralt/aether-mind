@@ -19,9 +19,13 @@ from pyvistaqt import QtInteractor
 from PySide6.QtCore import QCoreApplication, Qt, QThread, Signal, Slot
 from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
     QFrame,
     QGroupBox,
     QHBoxLayout,
+    QFormLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -43,6 +47,21 @@ from .transformer_core import (
     AetherTransformer,
     ModelConfig,
     generate_synthetic_engineering_corpus,
+)
+from .multimodal_vla import ActionDiffusionPolicy
+from .closed_loop_cad_fea import (
+    MechanicalSpec,
+    AutonomousCadFeaOptimizationLoop,
+)
+from .realtime_bridge import (
+    export_model_to_torchscript,
+    SocketCanFrameEncoder,
+)
+from .polyglot_compiler import UniversalPolyglotEngine
+from .document_learner import (
+    DocumentParser,
+    NeuralVectorIndex,
+    ContinualDocumentLearner,
 )
 
 
@@ -283,6 +302,15 @@ class AetherStudioMainWindow(QMainWindow):
 
         self.env = RobotArmEnv3D(seed=42)
         self.trainer = PPOTrainer(self.env, lr=4e-4)
+        self.polyglot = UniversalPolyglotEngine()
+        self.doc_index = NeuralVectorIndex(embedding_dim=64)
+        self.curr_doc_text: Optional[str] = None
+        self.vla_policy = ActionDiffusionPolicy(
+            action_dim=6,
+            horizon=8,
+            diffusion_steps=15,
+        )
+        self.cad_fea_loop = AutonomousCadFeaOptimizationLoop()
         self.corpus = generate_synthetic_engineering_corpus()
         self.tokenizer = BPETokenizer()
         tokenizer_file = Path("models/tokenizer.json")
@@ -309,6 +337,10 @@ class AetherStudioMainWindow(QMainWindow):
         policy_file = Path("models/robot_policy.pt")
         if policy_file.exists():
             self.trainer.load(str(policy_file))
+        self.doc_learner = ContinualDocumentLearner(
+            self.transformer,
+            self.tokenizer,
+        )
 
         self.rl_worker: Optional[RLLiveTrainerWorker] = None
         self.demo_worker: Optional[DemonstrationWorker] = None
@@ -319,6 +351,9 @@ class AetherStudioMainWindow(QMainWindow):
         self._build_rl_tab()
         self._build_hybrid_tab()
         self._build_inspector_tab()
+        self._build_sota_tab()
+        self._build_polyglot_tab()
+        self._build_document_tab()
 
         self.status = QStatusBar(self)
         self.setStatusBar(self.status)
@@ -623,6 +658,252 @@ class AetherStudioMainWindow(QMainWindow):
             self.console_log.append("[3D]: Prisma rectangular generado.")
         else:
             self.console_log.append("[DESPACHADOR]: Sin accion 3D mapeada.")
+
+    def _build_sota_tab(self) -> None:
+        tab = QWidget()
+        layout = QHBoxLayout(tab)
+        splitter = QSplitter(Qt.Horizontal)
+
+        sota_plotter = QtInteractor(tab)
+        sota_plotter.set_background("#0d0f12")
+        sota_plotter.enable_3_lights()
+        sota_plotter.add_axes()
+        self._draw_metric_grid(sota_plotter)
+        splitter.addWidget(sota_plotter.interactor)
+        self.sota_plotter = sota_plotter
+
+        panel = QFrame()
+        panel.setObjectName("panelFrame")
+        panel_layout = QVBoxLayout(panel)
+
+        cad_group = QGroupBox("AUTO-DISEÑO CAD-FEA")
+        cad_layout = QFormLayout(cad_group)
+        self.spin_torque = QDoubleSpinBox()
+        self.spin_torque.setRange(10.0, 500.0)
+        self.spin_torque.setValue(65.0)
+        cad_layout.addRow("Par transmitido (N*m):", self.spin_torque)
+        self.spin_max_stress = QDoubleSpinBox()
+        self.spin_max_stress.setRange(50.0, 800.0)
+        self.spin_max_stress.setValue(160.0)
+        cad_layout.addRow("Tensión máxima (MPa):", self.spin_max_stress)
+        run_cad = QPushButton("Ejecutar bucle reflexivo")
+        run_cad.setObjectName("actionButtonPrimary")
+        run_cad.clicked.connect(self._run_cad_fea_loop)
+        cad_layout.addRow(run_cad)
+        self.txt_cad_audit = QTextEdit()
+        self.txt_cad_audit.setReadOnly(True)
+        cad_layout.addRow(self.txt_cad_audit)
+        panel_layout.addWidget(cad_group)
+
+        vla_group = QGroupBox("POLÍTICA VLA DE DIFUSIÓN")
+        vla_layout = QVBoxLayout(vla_group)
+        sample_vla = QPushButton("Muestrear trayectoria DDPM")
+        sample_vla.clicked.connect(self._sample_vla)
+        vla_layout.addWidget(sample_vla)
+        export_policy = QPushButton("Exportar TorchScript RTOS")
+        export_policy.clicked.connect(self._export_sota_policy)
+        vla_layout.addWidget(export_policy)
+        self.txt_vla_output = QTextEdit()
+        self.txt_vla_output.setReadOnly(True)
+        vla_layout.addWidget(self.txt_vla_output)
+        panel_layout.addWidget(vla_group)
+
+        splitter.addWidget(panel)
+        splitter.setStretchFactor(0, 65)
+        splitter.setStretchFactor(1, 35)
+        layout.addWidget(splitter)
+        self.tabs.addTab(tab, "SOTA CAD-FEA / VLA")
+
+    def _run_cad_fea_loop(self) -> None:
+        spec = MechanicalSpec(
+            name="Engranaje Motriz",
+            target_torque_nm=self.spin_torque.value(),
+            max_allowable_stress_mpa=self.spin_max_stress.value(),
+            target_safety_factor=1.35,
+        )
+        certified, audit = self.cad_fea_loop.execute_self_correction_pipeline(spec)
+        self.txt_cad_audit.clear()
+        for record in audit:
+            status = "CERTIFICADO" if record.certified else "RECHAZADO"
+            self.txt_cad_audit.append(
+                f"[{record.iteration}] {status} | "
+                f"m={record.module_m * 1000:.2f} mm | "
+                f"{record.max_stress_mpa:.1f} MPa | "
+                f"SF={record.safety_factor:.2f}"
+            )
+        last = audit[-1]
+        radius = (last.module_m * 18.0) / 2.0
+        gear = pv.Cylinder(radius=radius, height=last.face_width_m, resolution=32)
+        self.sota_plotter.clear()
+        self._draw_metric_grid(self.sota_plotter)
+        self.sota_plotter.add_mesh(
+            gear,
+            color="#2ea043" if certified else "#f85149",
+            smooth_shading=True,
+        )
+        self.sota_plotter.reset_camera()
+        self.sota_plotter.render()
+
+    def _sample_vla(self) -> None:
+        points = torch.randn(1, 100, 3, dtype=torch.float32)
+        language = torch.randn(1, 128, dtype=torch.float32)
+        trajectory = self.vla_policy.sample_trajectory(points, language)
+        values = trajectory.squeeze(0).detach().numpy()
+        self.txt_vla_output.clear()
+        self.txt_vla_output.append("[TRAYECTORIA DDPM]")
+        for step, action in enumerate(values):
+            rendered = ", ".join(f"{value:+.3f}" for value in action)
+            self.txt_vla_output.append(f"t+{step}: [{rendered}]")
+
+    def _export_sota_policy(self) -> None:
+        ok = export_model_to_torchscript(
+            self.trainer.policy,
+            "export/robot_policy_rtos.pt",
+        )
+        if ok:
+            packet = SocketCanFrameEncoder.encode_joint_torques_packet(
+                1,
+                np.array([1.2, -0.4, 3.1, 0.0, 0.5, -0.1]),
+            )
+            self.status.showMessage(
+                f"Policy TorchScript exportada | CAN frame: {len(packet)} bytes"
+            )
+        else:
+            self.status.showMessage("Fallo al exportar la política TorchScript")
+
+    def _build_polyglot_tab(self) -> None:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        panel = QFrame()
+        panel.setObjectName("panelFrame")
+        panel_layout = QVBoxLayout(panel)
+
+        form = QFormLayout()
+        language = QComboBox()
+        for name in self.polyglot.SUPPORTED_LANGUAGES:
+            language.addItem(name.upper(), name)
+        form.addRow("Lenguaje:", language)
+
+        kp = QDoubleSpinBox()
+        kp.setRange(0.0, 100.0)
+        kp.setValue(2.5)
+        form.addRow("Ganancia Kp:", kp)
+        panel_layout.addLayout(form)
+
+        code_output = QTextEdit()
+        code_output.setReadOnly(True)
+        code_output.setStyleSheet(
+            "font-family: Consolas, monospace; "
+            "background: #07090b; color: #58a6ff;"
+        )
+        panel_layout.addWidget(code_output)
+
+        def generate_code() -> None:
+            code = self.polyglot.synthesize_pid_controller(
+                lang=language.currentData(),
+                kp=kp.value(),
+            )
+            code_output.setPlainText(code)
+
+        generate = QPushButton("Sintetizar implementación")
+        generate.setObjectName("actionButtonPrimary")
+        generate.clicked.connect(generate_code)
+        panel_layout.addWidget(generate)
+        language.currentIndexChanged.connect(generate_code)
+
+        layout.addWidget(panel)
+        self.tabs.addTab(tab, "Laboratorio Políglota")
+        generate_code()
+
+    def _build_document_tab(self) -> None:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        panel = QFrame()
+        panel.setObjectName("panelFrame")
+        panel_layout = QVBoxLayout(panel)
+
+        load_button = QPushButton("Cargar documento (.txt, .md, .py, .pdf)")
+        panel_layout.addWidget(load_button)
+        document_label = QLabel("Ningún documento activo.")
+        panel_layout.addWidget(document_label)
+
+        learn_button = QPushButton("Asimilar en el córtex")
+        learn_button.setObjectName("actionButtonPrimary")
+        learn_button.setEnabled(False)
+        panel_layout.addWidget(learn_button)
+
+        progress = QProgressBar()
+        progress.setRange(0, 15)
+        panel_layout.addWidget(progress)
+
+        query = QLineEdit()
+        query.setPlaceholderText("Consulta semántica")
+        panel_layout.addWidget(query)
+        search_button = QPushButton("Consultar memoria")
+        panel_layout.addWidget(search_button)
+        rag_output = QTextEdit()
+        rag_output.setReadOnly(True)
+        rag_output.setStyleSheet(
+            "font-family: Consolas, monospace; "
+            "background: #07090b; color: #38d9a9;"
+        )
+        panel_layout.addWidget(rag_output)
+
+        def load_document() -> None:
+            path, _ = QFileDialog.getOpenFileName(
+                self,
+                "Seleccionar documento",
+                "",
+                "Documentos (*.txt *.md *.py *.cpp *.h *.pdf)",
+            )
+            if not path:
+                return
+            try:
+                text = DocumentParser.load_text(path)
+            except (OSError, RuntimeError) as error:
+                document_label.setText(f"Error: {error}")
+                learn_button.setEnabled(False)
+                return
+            self.curr_doc_text = text
+            chunks = DocumentParser.chunk_document(
+                text,
+                doc_name=Path(path).name,
+            )
+            count = self.doc_index.index_chunks(chunks)
+            document_label.setText(
+                f"Cargado: {Path(path).name} ({count} fragmentos)"
+            )
+            learn_button.setEnabled(True)
+
+        def learn_document() -> None:
+            if not self.curr_doc_text:
+                return
+            history = self.doc_learner.learn_document(
+                self.curr_doc_text,
+                epochs=15,
+            )
+            progress.setValue(15)
+            loss = history[-1] if history else 0.0
+            self.status.showMessage(
+                f"AETHER-MIND | Asimilación completada. Pérdida: {loss:.4f}"
+            )
+
+        def search_document() -> None:
+            text = query.text().strip()
+            if not text:
+                return
+            rag_output.clear()
+            for chunk, score in self.doc_index.search(text, top_k=3):
+                rag_output.append(
+                    f"[SIMILITUD: {score:.4f}] {chunk.doc_id}: "
+                    f"{chunk.text}\n"
+                )
+
+        load_button.clicked.connect(load_document)
+        learn_button.clicked.connect(learn_document)
+        search_button.clicked.connect(search_document)
+        layout.addWidget(panel)
+        self.tabs.addTab(tab, "Aprendizaje por Documentos")
 
     def _build_inspector_tab(self) -> None:
         tab = QWidget()
