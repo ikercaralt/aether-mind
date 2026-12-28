@@ -1,952 +1,530 @@
-"""
-AETHER-MIND AI ENGINE - By Iker Caralt Amaro
-Scientific 3D desktop suite with live training threads and hybrid command dispatch.
-"""
+"""Polished 6-Tab Scientific Studio & Rich Markdown Streaming Chatbot (By Iker Caralt Amaro)."""
 
 from __future__ import annotations
-
-import re
+import json
+import threading
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import numpy as np
 import pyvista as pv
-import torch
-import torch.nn as nn
-import torch.optim as optim
 from pyvistaqt import QtInteractor
+
+class _FallbackViewport:
+    """Adapter seguro cuando OpenGL/QOpenGLWidget no esta disponible (offscreen/WSL/no-3d)."""
+
+    def __init__(self, parent, note: str = "Visor 3D en modo sin OpenGL (Chat, RAG, Reflexion y export .STL/.OBJ activos).") -> None:
+        self.interactor = QLabel(note, parent)
+        self.interactor.setAlignment(Qt.AlignCenter)
+        self.interactor.setStyleSheet("background:#090b0e; color:#8b949e; border:1px dashed #30363d; border-radius:6px; padding:12px;")
+
+    def set_background(self, *_args, **_kwargs) -> None:
+        return
+
+    def enable_3_lights(self) -> None:
+        return
+
+    def add_axes(self) -> None:
+        return
+
+    def clear(self) -> None:
+        return
+
+    def add_mesh(self, *_args, **_kwargs) -> None:
+        return
+
+    def reset_camera(self) -> None:
+        return
+
+    def render(self) -> None:
+        return
+
+
+def _create_viewport(parent):
+    import os
+    qpa = os.environ.get("QT_QPA_PLATFORM", "").lower()
+    if os.environ.get("AETHER_NO_3D") == "1" or qpa in ("offscreen", "minimal"):
+        return _FallbackViewport(parent)
+    try:
+        return QtInteractor(parent)
+    except Exception as exc:
+        return _FallbackViewport(parent, f"OpenGL no disponible ({exc}). Usa --software-gl o --no-3d.")
+
+
 from PySide6.QtCore import QCoreApplication, Qt, QThread, Signal, Slot
-from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox,
-    QDoubleSpinBox,
-    QFileDialog,
-    QFrame,
-    QGroupBox,
-    QHBoxLayout,
-    QFormLayout,
-    QLabel,
-    QLineEdit,
-    QMainWindow,
-    QProgressBar,
-    QPushButton,
-    QSplitter,
-    QStatusBar,
-    QTabWidget,
-    QTextEdit,
-    QVBoxLayout,
-    QWidget,
-)
-from PySide6.QtWidgets import QApplication, QSplashScreen
-
-from .ppo_trainer import ActorCritic6DOF, PPOTrainer
-from .robot_env_3d import RobotArmEnv3D
-from .tokenizer import BPETokenizer
-from .transformer_core import (
-    AetherTransformer,
-    ModelConfig,
-    generate_synthetic_engineering_corpus,
-)
-from .multimodal_vla import ActionDiffusionPolicy
-from .closed_loop_cad_fea import (
-    MechanicalSpec,
-    AutonomousCadFeaOptimizationLoop,
-)
-from .realtime_bridge import (
-    export_model_to_torchscript,
-    SocketCanFrameEncoder,
-)
-from .polyglot_compiler import UniversalPolyglotEngine
-from .document_learner import (
-    DocumentParser,
-    NeuralVectorIndex,
-    ContinualDocumentLearner,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QProgressBar,
+    QPushButton, QSplashScreen, QSplitter, QStatusBar, QTabWidget, QTextBrowser,
+    QTextEdit, QVBoxLayout, QWidget,
 )
 
+from .agent_tools import AetherAgent, AgentReply
+from .cad_geometry import export_stl, is_watertight, make_involute_gear, mass_properties, to_pyvista
+from .cad_geometry_ext import export_obj, make_drilled_plate, make_gear_pair
+from .chat_renderer import format_chat_message
+from .control_lab import analyze_tf, tune_pid_tustin_cpp
+from .digital_algo_lab import quine_mccluskey
+from .electro_rebt import ipc2221_trace_width, power_factor_correction, size_cable_rebt
+from .flywheel_eval import FlywheelStore
+from .hardware_doctor import run_hardware_doctor
+from .lab_report_gen import generate_latex_report
+from .paths import export_dir
+from .project_memory import ProjectMemory
+from .qwen_core import QwenConfig, QwenCore
+from .reflexion_agent import ReflexionCoder
+from .repo_indexer import RepoIndexer
+from .robotics_kernel import Arm6DOF
+from .sandbox_judge import SandboxJudge
 
-DARK_STUDIO_QSS = """
-QMainWindow, QWidget {
-    background-color: #0d0f12;
-    color: #e6edf3;
-    font-family: "Segoe UI", Arial, sans-serif;
-    font-size: 12px;
-}
-QFrame#panelFrame {
-    background-color: #161b22;
-    border: 1px solid #30363d;
-    border-radius: 6px;
-}
-QGroupBox {
-    font-weight: 700;
-    color: #58a6ff;
-    border: 1px solid #30363d;
-    border-radius: 6px;
-    margin-top: 14px;
-    padding-top: 14px;
-}
-QPushButton {
-    background-color: #21262d;
-    border: 1px solid #363b42;
-    border-radius: 4px;
-    padding: 6px 12px;
-    color: #c9d1d9;
-}
-QPushButton:hover { border-color: #58a6ff; color: #ffffff; }
-QPushButton#actionButtonPrimary {
-    background-color: #1f6feb;
-    border-color: #388bfd;
-    color: #ffffff;
-}
-QLineEdit, QTextEdit {
-    background-color: #0d1117;
-    border: 1px solid #30363d;
-    border-radius: 4px;
-    padding: 4px 8px;
-    color: #f0f6fc;
-}
-QProgressBar {
-    background-color: #161b22;
-    border: 1px solid #30363d;
-    text-align: center;
-}
-QStatusBar {
-    background-color: #161b22;
-    color: #8b949e;
-    border-top: 1px solid #30363d;
-}
+QSS = """
+QMainWindow, QWidget { background:#0d0f12; color:#e6edf3; font-family:"Segoe UI",sans-serif; font-size:12px; }
+QFrame#card { background:#161b22; border:1px solid #30363d; border-radius:6px; }
+QPushButton { background:#21262d; border:1px solid #363b42; border-radius:4px; padding:6px 10px; font-weight:600; color:#e6edf3; }
+QPushButton:hover { background:#30363d; border-color:#58a6ff; }
+QPushButton#primary { background:#1f6feb; border-color:#388bfd; color:#fff; }
+QPushButton#danger { background:#6e1d20; border-color:#f85149; color:#fff; }
+QLineEdit, QTextEdit, QTextBrowser, QComboBox, QDoubleSpinBox { background:#0d1117; border:1px solid #30363d; border-radius:4px; padding:5px; color:#e6edf3; }
+QTabBar::tab { background:#161b22; color:#8b949e; padding:8px 13px; border:1px solid #30363d; font-weight:600; }
+QTabBar::tab:selected { background:#21262d; color:#58a6ff; border-bottom:2px solid #58a6ff; }
+QStatusBar { background:#161b22; color:#8b949e; border-top:1px solid #30363d; }
 """
 
 
-class RLLiveTrainerWorker(QThread):
-    iteration_step = Signal(int, float, float, float)
-    pose_update = Signal(object, object, object)
-    activations_update = Signal(dict)
-    finished_training = Signal(str)
+class StreamWorker(QThread):
+    token = Signal(str)
+    done = Signal(str)
+    err = Signal(str)
 
-    def __init__(self, trainer: PPOTrainer, total_iterations: int = 40) -> None:
+    def __init__(self, qwen: QwenCore, prompt: str, sys_prompt: str, cancel_ev: threading.Event) -> None:
         super().__init__()
-        self.trainer = trainer
-        self.total_iterations = total_iterations
-        self.running = True
+        self.qwen, self.prompt, self.sys_prompt, self.cancel_ev = qwen, prompt, sys_prompt, cancel_ev
 
     def run(self) -> None:
-        for iteration in range(self.total_iterations):
-            if not self.running:
-                break
-            trajectory = self.trainer.collect_trajectory(num_steps=128)
-            loss = self.trainer.train_step(trajectory, batch_size=32, epochs=4)
-            ee_pos, joint_nodes = self.trainer.env.forward_kinematics()
-            distance = float(np.linalg.norm(self.trainer.env.target_pos - ee_pos))
-
-            normalized = self.trainer.obs_normalizer.normalize(self.trainer.env._get_obs())
-            observation = torch.tensor(normalized, dtype=torch.float32).unsqueeze(0)
-            with torch.no_grad():
-                action, _, _, value = self.trainer.policy.get_action_and_value(observation)
-
-            stats = {
-                "l1_norm": float(torch.norm(self.trainer.policy.actor[0].weight).item()),
-                "l2_norm": float(torch.norm(self.trainer.policy.actor[2].weight).item()),
-                "mu": action.squeeze(0).numpy().tolist(),
-                "val": float(value.item()),
-            }
-            self.iteration_step.emit(iteration + 1, trajectory["mean_reward"], loss, distance)
-            self.pose_update.emit(ee_pos, joint_nodes, self.trainer.env.target_pos.copy())
-            self.activations_update.emit(stats)
-            time.sleep(0.01)
-        self.finished_training.emit("Entrenamiento PPO finalizado con exito.")
-
-    def stop(self) -> None:
-        self.running = False
-        self.wait()
+        try:
+            full = self.qwen.chat_stream(self.prompt, system_prompt=self.sys_prompt, use_history=True, on_token=self.token.emit, cancel_event=self.cancel_ev)
+            self.done.emit(full)
+        except Exception as exc:
+            self.err.emit(str(exc))
 
 
-class DemonstrationWorker(QThread):
-    pose_step = Signal(object, object, object)
-    episode_done = Signal(float, bool)
+class AsyncTask(QThread):
+    ok = Signal(str, object)
+    err = Signal(str, str)
 
-    def __init__(
-        self,
-        env: RobotArmEnv3D,
-        policy: ActorCritic6DOF,
-        normalizer,
-    ) -> None:
+    def __init__(self, tag: str, fn: Callable[[], object]) -> None:
         super().__init__()
-        self.env = env
-        self.policy = policy
-        self.normalizer = normalizer
-        self.running = True
+        self.tag, self.fn = tag, fn
 
     def run(self) -> None:
-        observation = self.env.reset()
-        total_reward = 0.0
-        for _ in range(self.env.max_steps):
-            if not self.running:
-                break
-            normalized = self.normalizer.normalize(observation)
-            tensor = torch.tensor(normalized, dtype=torch.float32).unsqueeze(0)
-            with torch.no_grad():
-                action, _, _, _ = self.policy.get_action_and_value(tensor)
-            observation, reward, done, info = self.env.step(action.squeeze(0).numpy())
-            total_reward += reward
-            ee_pos, joint_nodes = self.env.forward_kinematics()
-            self.pose_step.emit(ee_pos, joint_nodes, self.env.target_pos.copy())
-            time.sleep(0.035)
-            if done:
-                self.episode_done.emit(total_reward, bool(info.get("reached", 0.0)))
-                return
-        self.episode_done.emit(total_reward, False)
-
-    def stop(self) -> None:
-        self.running = False
-        self.wait()
+        try:
+            self.ok.emit(self.tag, self.fn())
+        except Exception as exc:
+            self.err.emit(self.tag, str(exc))
 
 
-class TransformerLiveTrainerWorker(QThread):
-    step_progress = Signal(int, float)
-    finished_training = Signal(str)
+class AetherSplash(QSplashScreen):
+    def __init__(self, subtitle: str) -> None:
+        pix = QPixmap(540, 210); pix.fill(QColor("#0d0f12"))
+        p = QPainter(pix)
+        p.setPen(QColor("#30363d")); p.drawRect(0, 0, 539, 209)
+        p.setPen(QColor("#58a6ff")); p.setFont(QFont("Segoe UI", 20, QFont.Bold)); p.drawText(32, 68, "AETHER-MIND")
+        p.setPen(QColor("#f0f6fc")); p.setFont(QFont("Segoe UI", 12, QFont.DemiBold)); p.drawText(32, 96, "By Iker Caralt Amaro")
+        p.setPen(QColor("#8b949e")); p.setFont(QFont("Segoe UI", 10)); p.drawText(32, 124, subtitle)
+        p.end()
+        super().__init__(pix, Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint)
+        self.bar = QProgressBar(self); self.bar.setGeometry(32, 158, 476, 7); self.bar.setTextVisible(False)
 
-    def __init__(
-        self,
-        model: AetherTransformer,
-        tokenizer: BPETokenizer,
-        corpus: List[str],
-        steps: int = 35,
-    ) -> None:
+    def boot(self) -> None:
+        for v in (30, 65, 100):
+            self.bar.setValue(v); QCoreApplication.processEvents(); time.sleep(0.05)
+
+
+class AetherStudioWindow(QMainWindow):
+    def __init__(self, project_name: str = "default") -> None:
         super().__init__()
-        self.model = model
-        self.tokenizer = tokenizer
-        self.corpus = corpus
-        self.steps = steps
-        self.running = True
+        self.hw = run_hardware_doctor()
+        self.memory = ProjectMemory(project_name)
+        self.qwen = QwenCore(QwenConfig(model=self.hw.recommended_qwen))
+        self.qwen.load_history(str(self.memory.hist_path))
+        self.judge = SandboxJudge()
+        self.flywheel = FlywheelStore()
+        self.arm = Arm6DOF()
+        self.cancel_ev = threading.Event()
+        self.active_stream_buf = ""
+        self.last_cad_mesh: Optional[tuple[np.ndarray, np.ndarray]] = None
+        self.last_lab_metrics: Dict[str, str] = {}
+        self.workers: List[QThread] = []
 
-    def run(self) -> None:
-        optimizer = optim.AdamW(self.model.parameters(), lr=2.5e-3, weight_decay=1e-2)
-        criterion = nn.CrossEntropyLoss(ignore_index=self.tokenizer.pad_id)
-        tensors = [
-            torch.tensor(sequence[:64], dtype=torch.long)
-            for text in self.corpus
-            if len(sequence := self.tokenizer.encode(text)) > 2
+        self.agent = AetherAgent(self.qwen, self.memory.rag, self.judge, self.arm, memory=self.memory)
+
+        self.setWindowTitle(f"AETHER-MIND [{self.memory.name} · Qwen2.5-Coder · {self.hw.vendor.upper()}] — By Iker Caralt Amaro")
+        self.resize(1500, 930)
+
+        root = QWidget(); lay = QVBoxLayout(root)
+        # Barra superior global
+        top = QFrame(); top.setObjectName("card"); tl = QHBoxLayout(top)
+        tl.addWidget(QLabel(f"<b>{self.hw.vendor.upper()}</b> · {self.hw.ram_gb} GB · Docker: {'SI' if self.judge.docker_ready else 'NO'}"))
+        tl.addWidget(QLabel("  Proyecto:"))
+        self.lbl_proj = QLabel(f"<b style='color:#58a6ff'>{self.memory.name}</b>")
+        tl.addWidget(self.lbl_proj)
+        b_proj = QPushButton("Cambiar"); b_proj.clicked.connect(self._switch_project); tl.addWidget(b_proj)
+        tl.addWidget(QLabel("  Qwen:"))
+        self.combo_model = QComboBox()
+        for m in ("qwen2.5-coder:7b", "qwen2.5-coder:3b", "qwen2.5-coder:14b", "aether-qwen"):
+            self.combo_model.addItem(m)
+        self.combo_model.setCurrentText(self.qwen.config.model)
+        self.combo_model.currentTextChanged.connect(lambda m: setattr(self.qwen.config, "model", m))
+        tl.addWidget(self.combo_model)
+        b_ping = QPushButton("Check"); b_ping.clicked.connect(lambda: self.lbl_ping.setText(self.qwen.health_check()[2])); tl.addWidget(b_ping)
+        self.lbl_ping = QLabel(f"Flywheel: {self.flywheel.count()}"); tl.addWidget(self.lbl_ping); tl.addStretch()
+        lay.addWidget(top)
+
+        self.tabs = QTabWidget(); lay.addWidget(self.tabs); self.setCentralWidget(root)
+        self._build_chat_tab()
+        self._build_cad_tab()
+        self._build_eng_lab_tab()
+        self._build_reflexion_tab()
+        self._build_rag_tab()
+        self._build_robotics_tab()
+        self._setup_shortcuts()
+
+        self.status = QStatusBar(); self.setStatusBar(self.status)
+        self.status.showMessage(f"AETHER-MIND — By Iker Caralt Amaro | Ctrl+1..6 pestanas | Ctrl+L limpiar | Esc cancelar stream")
+
+    def _setup_shortcuts(self) -> None:
+        for i in range(6):
+            QShortcut(QKeySequence(f"Ctrl+{i+1}"), self, lambda idx=i: self.tabs.setCurrentIndex(idx))
+        QShortcut(QKeySequence("Ctrl+L"), self, self._clear_chat)
+        QShortcut(QKeySequence(Qt.Key_Escape), self, self.cancel_ev.set)
+
+    def _track(self, w: QThread) -> None:
+        w.finished.connect(lambda: self.workers.remove(w) if w in self.workers else None)
+        self.workers.append(w); w.start()
+
+    def _switch_project(self) -> None:
+        name, ok = QInputDialog.getText(self, "Proyecto", "Nombre del proyecto aislado:")
+        if not ok or not name.strip():
+            return
+        self.memory = ProjectMemory(name.strip())
+        self.qwen.clear_history(); self.qwen.load_history(str(self.memory.hist_path))
+        self.agent = AetherAgent(self.qwen, self.memory.rag, self.judge, self.arm, memory=self.memory)
+        self.lbl_proj.setText(f"<b style='color:#58a6ff'>{self.memory.name}</b>")
+        self.lbl_rag.setText(f"Indice BM25+RRF ({self.memory.name}): {len(self.memory.rag.chunks)} fragmentos.")
+        self._rerender_chat_history()
+
+    def _rerender_chat_history(self) -> None:
+        parts = [format_chat_message(m["role"], m["content"]) for m in self.qwen.history]
+        self.chat_view.setHtml("".join(parts))
+        self.chat_view.verticalScrollBar().setValue(self.chat_view.verticalScrollBar().maximum())
+
+    def _append_card(self, role: str, content: str) -> None:
+        self.chat_view.append(format_chat_message(role, content))
+        self.chat_view.verticalScrollBar().setValue(self.chat_view.verticalScrollBar().maximum())
+
+    # Tab 0: Rich Chatbot + Chips + Cancel + Checkpoints + Export MD
+    def _build_chat_tab(self) -> None:
+        t = QWidget(); l = QVBoxLayout(t)
+        chips = QHBoxLayout()
+        quick = [
+            ("PID + C++", "Calcula un PID Tustin para k=2, tau=1.5, theta=0.2 y dame el codigo C++."),
+            ("REBT 11kW", "Calcula la seccion de cable REBT para 11 kW trifasico a 400 V y 35 m."),
+            ("Par Engranajes", "Crea un par de engranajes modulo 0.003 con z1=18 y z2=36 y par 25 Nm."),
+            ("Quine-McCluskey", "Minimiza minterms [0,1,2,5,8,9,10] dont_cares [14] con n_vars=4 y dame el VHDL."),
+            ("GRAFCET->ST", "Compila a Structured Text un GRAFCET de 2 pasos (Reposo->Bajar) para una prensa."),
         ]
+        for label, prompt in quick:
+            btn = QPushButton(label)
+            btn.clicked.connect(lambda _=False, pr=prompt: (self.chat_input.setText(pr), self._send_chat()))
+            chips.addWidget(btn)
+        chips.addStretch()
+        b_md = QPushButton("Export .MD"); b_md.clicked.connect(lambda: self.status.showMessage(f"Exportado: {self.memory.export_chat_markdown(self.qwen.history)}"))
+        b_snap = QPushButton("Snap"); b_snap.clicked.connect(lambda: self.status.showMessage(f"Snapshot: {self.memory.save_checkpoint('latest', self.qwen.history)}"))
+        b_rev = QPushButton("Revert"); b_rev.clicked.connect(self._revert_snap)
+        chips.addWidget(b_md); chips.addWidget(b_snap); chips.addWidget(b_rev)
+        l.addLayout(chips)
 
-        self.model.train()
-        for step in range(self.steps):
-            if not self.running:
-                break
-            sequence = tensors[step % len(tensors)]
-            inputs = sequence[:-1].unsqueeze(0)
-            targets = sequence[1:].unsqueeze(0)
-            optimizer.zero_grad()
-            logits = self.model(inputs)
-            loss = criterion(logits.view(-1, self.model.config.vocab_size), targets.view(-1))
-            loss.backward()
-            nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
-            optimizer.step()
-            self.step_progress.emit(step + 1, float(loss.item()))
-            time.sleep(0.02)
-        self.finished_training.emit("Entrenamiento del Transformer completado.")
+        self.chat_view = QTextBrowser(); self.chat_view.setOpenExternalLinks(False)
+        self.chat_view.setStyleSheet("background:#090b0e;")
+        self._rerender_chat_history()
+        l.addWidget(self.chat_view, 1)
 
-    def stop(self) -> None:
-        self.running = False
-        self.wait()
+        row = QHBoxLayout()
+        self.chk_tools = QCheckBox("Agente ReAct (24 tools)"); self.chk_tools.setChecked(True)
+        self.chat_input = QLineEdit(); self.chat_input.setPlaceholderText("Escribe tu pregunta, codigo o peticion de ingenieria...")
+        self.chat_input.returnPressed.connect(self._send_chat)
+        b_send = QPushButton("Enviar"); b_send.setObjectName("primary"); b_send.clicked.connect(self._send_chat)
+        b_stop = QPushButton("Stop"); b_stop.setObjectName("danger"); b_stop.clicked.connect(self.cancel_ev.set)
+        b_clear = QPushButton("Limpiar"); b_clear.clicked.connect(self._clear_chat)
+        row.addWidget(self.chk_tools); row.addWidget(self.chat_input, 1); row.addWidget(b_send); row.addWidget(b_stop); row.addWidget(b_clear)
+        l.addLayout(row)
+        self.tabs.addTab(t, "Chat IA (Qwen)")
 
+    def _revert_snap(self) -> None:
+        try:
+            self.qwen.history = self.memory.load_checkpoint("latest")
+            self.qwen.save_history(str(self.memory.hist_path))
+            self._rerender_chat_history()
+        except Exception as exc:
+            self.status.showMessage(f"Sin snapshot previo: {exc}")
 
-class AetherSplashScreen(QSplashScreen):
-    def __init__(self) -> None:
-        pixmap = QPixmap(580, 340)
-        pixmap.fill(QColor("#0e1013"))
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(QColor("#30363d"))
-        painter.drawRect(0, 0, 579, 339)
-        painter.setPen(QColor("#58a6ff"))
-        painter.setFont(QFont("Segoe UI", 20, QFont.Bold))
-        painter.drawText(40, 75, "AETHER-MIND AI ENGINE")
-        painter.setPen(QColor("#f0f6fc"))
-        painter.setFont(QFont("Segoe UI", 13, QFont.DemiBold))
-        painter.drawText(40, 108, "By Iker Caralt Amaro")
-        painter.setPen(QColor("#8b949e"))
-        painter.setFont(QFont("Segoe UI", 10))
-        painter.drawText(40, 138, "Robotics, 3D CAD & Neural Programming")
-        painter.end()
-        super().__init__(pixmap, Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint)
+    def _clear_chat(self) -> None:
+        self.qwen.clear_history(); self.qwen.save_history(str(self.memory.hist_path)); self.chat_view.clear()
 
-        self.progress_bar = QProgressBar(self)
-        self.progress_bar.setGeometry(40, 260, 500, 6)
-        self.progress_bar.setTextVisible(False)
-        self.status_label = QLabel("Cargando tensores neuronales...", self)
-        self.status_label.setGeometry(40, 235, 500, 20)
-
-    def run_boot_sequence(self) -> None:
-        stages = [
-            ("Iniciando Cortex Simbolico...", 20),
-            ("Inicializando cinematica 6-DOF...", 50),
-            ("Conectando visor VTK/PyVista...", 75),
-            ("Sincronizando mente hibrida...", 90),
-            ("AETHER-MIND listo.", 100),
-        ]
-        for message, progress in stages:
-            self.status_label.setText(message)
-            self.progress_bar.setValue(progress)
-            QCoreApplication.processEvents()
-            time.sleep(0.25)
-
-
-class AetherStudioMainWindow(QMainWindow):
-    def __init__(self) -> None:
-        super().__init__()
-        self.setWindowTitle(
-            "AETHER-MIND: IA Autónoma de Robótica, 3D y Programación — By Iker Caralt Amaro"
-        )
-        self.resize(1440, 920)
-
-        self.env = RobotArmEnv3D(seed=42)
-        self.trainer = PPOTrainer(self.env, lr=4e-4)
-        self.polyglot = UniversalPolyglotEngine()
-        self.doc_index = NeuralVectorIndex(embedding_dim=64)
-        self.curr_doc_text: Optional[str] = None
-        self.vla_policy = ActionDiffusionPolicy(
-            action_dim=6,
-            horizon=8,
-            diffusion_steps=15,
-        )
-        self.cad_fea_loop = AutonomousCadFeaOptimizationLoop()
-        self.corpus = generate_synthetic_engineering_corpus()
-        self.tokenizer = BPETokenizer()
-        tokenizer_file = Path("models/tokenizer.json")
-        if tokenizer_file.exists():
-            self.tokenizer.load(str(tokenizer_file))
-        else:
-            self.tokenizer.train(self.corpus, target_vocab_size=320)
-            self.tokenizer.save(str(tokenizer_file))
-
-        config = ModelConfig(
-            vocab_size=self.tokenizer.vocab_size(),
-            d_model=128,
-            n_heads=4,
-            n_layers=3,
-            d_ff=344,
-            max_seq_len=64,
-        )
-        self.transformer = AetherTransformer(config)
-        cortex_file = Path("models/aether_cortex.pt")
-        if cortex_file.exists():
-            checkpoint = torch.load(str(cortex_file), map_location="cpu", weights_only=False)
-            self.transformer.load_state_dict(checkpoint["state_dict"])
-
-        policy_file = Path("models/robot_policy.pt")
-        if policy_file.exists():
-            self.trainer.load(str(policy_file))
-        self.doc_learner = ContinualDocumentLearner(
-            self.transformer,
-            self.tokenizer,
-        )
-
-        self.rl_worker: Optional[RLLiveTrainerWorker] = None
-        self.demo_worker: Optional[DemonstrationWorker] = None
-        self.tf_worker: Optional[TransformerLiveTrainerWorker] = None
-
-        self.tabs = QTabWidget(self)
-        self.setCentralWidget(self.tabs)
-        self._build_rl_tab()
-        self._build_hybrid_tab()
-        self._build_inspector_tab()
-        self._build_sota_tab()
-        self._build_polyglot_tab()
-        self._build_document_tab()
-
-        self.status = QStatusBar(self)
-        self.setStatusBar(self.status)
-        self.status.showMessage(
-            "AETHER-MIND — By Iker Caralt Amaro | Mente Híbrida y Córtex Operativos"
-        )
-
-    def _draw_metric_grid(self, plotter: QtInteractor) -> None:
-        grid = pv.Plane(
-            center=(0.0, 0.0, -0.001),
-            direction=(0.0, 0.0, 1.0),
-            i_size=0.6,
-            j_size=0.6,
-            i_resolution=20,
-            j_resolution=20,
-        )
-        plotter.add_mesh(
-            grid,
-            style="wireframe",
-            color="#21262d",
-            opacity=0.4,
-            name="_grid",
-        )
-
-    def _render_arm_state(
-        self,
-        ee_pos: np.ndarray,
-        joint_nodes: List[np.ndarray],
-        target_pos: np.ndarray,
-    ) -> None:
-        del ee_pos
-        for index in range(len(joint_nodes) - 1):
-            start = joint_nodes[index]
-            end = joint_nodes[index + 1]
-            vector = end - start
-            length = float(np.linalg.norm(vector))
-            if length > 1e-4:
-                cylinder = pv.Cylinder(
-                    center=0.5 * (start + end),
-                    direction=vector,
-                    radius=0.024 - index * 0.002,
-                    height=length,
-                )
-                self.rl_plotter.add_mesh(
-                    cylinder,
-                    color="#58a6ff",
-                    smooth_shading=True,
-                    name=f"link_{index}",
-                )
-            joint = pv.Sphere(radius=0.028, center=start)
-            self.rl_plotter.add_mesh(joint, color="#1f6feb", name=f"joint_{index}")
-
-        target = pv.Sphere(radius=0.03, center=target_pos)
-        self.rl_plotter.add_mesh(target, color="#2ea043", smooth_shading=True, name="_target")
-        obstacle = pv.Sphere(
-            radius=self.env.obstacle_radius,
-            center=self.env.obstacle_center,
-        )
-        self.rl_plotter.add_mesh(
-            obstacle,
-            color="#f85149",
-            opacity=0.65,
-            name="_obstacle",
-        )
-        self.rl_plotter.render()
-
-    def _build_rl_tab(self) -> None:
-        tab = QWidget()
-        layout = QHBoxLayout(tab)
-        splitter = QSplitter(Qt.Horizontal)
-
-        self.rl_plotter = QtInteractor(tab)
-        self.rl_plotter.set_background("#0d0f12")
-        self.rl_plotter.enable_3_lights()
-        self.rl_plotter.add_axes()
-        self._draw_metric_grid(self.rl_plotter)
-        splitter.addWidget(self.rl_plotter.interactor)
-
-        panel = QFrame()
-        panel.setObjectName("panelFrame")
-        panel_layout = QVBoxLayout(panel)
-        controls = QGroupBox("CONTROL PPO")
-        control_layout = QVBoxLayout(controls)
-
-        self.btn_train_rl = QPushButton("Entrenar IA en Vivo")
-        self.btn_train_rl.setObjectName("actionButtonPrimary")
-        self.btn_train_rl.clicked.connect(self._toggle_rl_training)
-        control_layout.addWidget(self.btn_train_rl)
-
-        self.btn_demo_rl = QPushButton("Demostrar Politica Entrenada")
-        self.btn_demo_rl.clicked.connect(self._start_demo)
-        control_layout.addWidget(self.btn_demo_rl)
-
-        self.rl_progress = QProgressBar()
-        self.rl_progress.setRange(0, 40)
-        control_layout.addWidget(self.rl_progress)
-        panel_layout.addWidget(controls)
-
-        metrics = QGroupBox("TELEMETRIA MOTORA")
-        self.lbl_rl_iter = QLabel("0 / 40")
-        self.lbl_rl_reward = QLabel("-")
-        self.lbl_rl_loss = QLabel("-")
-        self.lbl_rl_dist = QLabel("-")
-        metric_layout = QVBoxLayout(metrics)
-        metric_layout.addWidget(QLabel("Iteracion:"))
-        metric_layout.addWidget(self.lbl_rl_iter)
-        metric_layout.addWidget(QLabel("Recompensa media:"))
-        metric_layout.addWidget(self.lbl_rl_reward)
-        metric_layout.addWidget(QLabel("Pérdida PPO:"))
-        metric_layout.addWidget(self.lbl_rl_loss)
-        metric_layout.addWidget(QLabel("Distancia al objetivo:"))
-        metric_layout.addWidget(self.lbl_rl_dist)
-        panel_layout.addWidget(metrics)
-        panel_layout.addStretch()
-
-        splitter.addWidget(panel)
-        splitter.setStretchFactor(0, 72)
-        splitter.setStretchFactor(1, 28)
-        layout.addWidget(splitter)
-        self.tabs.addTab(tab, "Gimnasio 3D PPO")
-        self._render_arm_state(*self.env.forward_kinematics(), self.env.target_pos)
-
-    def _toggle_rl_training(self) -> None:
-        if self.rl_worker and self.rl_worker.isRunning():
-            self.rl_worker.stop()
-            self.rl_worker = None
-            self.btn_train_rl.setText("Entrenar IA en Vivo")
+    def _send_chat(self) -> None:
+        txt = self.chat_input.text().strip()
+        if not txt:
             return
-        self.btn_train_rl.setText("Detener Entrenamiento")
-        self.rl_worker = RLLiveTrainerWorker(self.trainer)
-        self.rl_worker.iteration_step.connect(self._on_rl_iteration)
-        self.rl_worker.pose_update.connect(self._render_arm_state)
-        self.rl_worker.activations_update.connect(self._on_activations_update)
-        self.rl_worker.finished_training.connect(self._on_rl_finished)
-        self.rl_worker.start()
-
-    def _on_rl_iteration(
-        self,
-        iteration: int,
-        reward: float,
-        loss: float,
-        distance: float,
-    ) -> None:
-        self.rl_progress.setValue(iteration)
-        self.lbl_rl_iter.setText(f"{iteration} / 40")
-        self.lbl_rl_reward.setText(f"{reward:.2f}")
-        self.lbl_rl_loss.setText(f"{loss:.4f}")
-        self.lbl_rl_dist.setText(f"{distance:.4f} m")
-
-    def _on_rl_finished(self, message: str) -> None:
-        self.btn_train_rl.setText("Entrenar IA en Vivo")
-        self.trainer.save("models/robot_policy.pt")
-        self.status.showMessage(f"{message} Pesos guardados.")
-
-    def _start_demo(self) -> None:
-        if self.demo_worker and self.demo_worker.isRunning():
-            self.demo_worker.stop()
-        self.demo_worker = DemonstrationWorker(
-            self.env,
-            self.trainer.policy,
-            self.trainer.obs_normalizer,
-        )
-        self.demo_worker.pose_step.connect(self._render_arm_state)
-        self.demo_worker.episode_done.connect(
-            lambda reward, reached: self.status.showMessage(
-                f"Demostracion | recompensa={reward:.2f} | objetivo={'SI' if reached else 'NO'}"
-            )
-        )
-        self.demo_worker.start()
-
-    def _build_hybrid_tab(self) -> None:
-        tab = QWidget()
-        layout = QHBoxLayout(tab)
-        splitter = QSplitter(Qt.Horizontal)
-
-        self.hybrid_plotter = QtInteractor(tab)
-        self.hybrid_plotter.set_background("#0d0f12")
-        self.hybrid_plotter.enable_3_lights()
-        self.hybrid_plotter.add_axes()
-        self._draw_metric_grid(self.hybrid_plotter)
-        splitter.addWidget(self.hybrid_plotter.interactor)
-
-        panel = QFrame()
-        panel.setObjectName("panelFrame")
-        panel_layout = QVBoxLayout(panel)
-
-        transformer_group = QGroupBox("CORTEX SIMBOLICO")
-        transformer_layout = QVBoxLayout(transformer_group)
-        self.btn_train_tf = QPushButton("Entrenar Transformer")
-        self.btn_train_tf.clicked.connect(self._toggle_tf_training)
-        transformer_layout.addWidget(self.btn_train_tf)
-        self.tf_progress = QProgressBar()
-        self.tf_progress.setRange(0, 35)
-        transformer_layout.addWidget(self.tf_progress)
-        self.lbl_tf_loss = QLabel("Perdida Cross-Entropy: -")
-        transformer_layout.addWidget(self.lbl_tf_loss)
-        panel_layout.addWidget(transformer_group)
-
-        console_group = QGroupBox("CONSOLa COGNITIVA")
-        console_layout = QVBoxLayout(console_group)
-        self.cmd_input = QLineEdit()
-        self.cmd_input.setPlaceholderText(
-            "MOVE_ARM target=[0.35,0.20,0.30] o CREATE_GEAR teeth=20"
-        )
-        console_layout.addWidget(self.cmd_input)
-        execute = QPushButton("Interpretar y Ejecutar")
-        execute.setObjectName("actionButtonPrimary")
-        execute.clicked.connect(self._execute_hybrid_command)
-        console_layout.addWidget(execute)
-        self.console_log = QTextEdit()
-        self.console_log.setReadOnly(True)
-        console_layout.addWidget(self.console_log)
-        panel_layout.addWidget(console_group)
-
-        splitter.addWidget(panel)
-        splitter.setStretchFactor(0, 65)
-        splitter.setStretchFactor(1, 35)
-        layout.addWidget(splitter)
-        self.tabs.addTab(tab, "Mente Hibrida")
-
-    def _toggle_tf_training(self) -> None:
-        if self.tf_worker and self.tf_worker.isRunning():
-            self.tf_worker.stop()
-            self.tf_worker = None
-            self.btn_train_tf.setText("Entrenar Transformer")
-            return
-        self.btn_train_tf.setText("Detener Entrenamiento")
-        self.tf_worker = TransformerLiveTrainerWorker(
-            self.transformer,
-            self.tokenizer,
-            self.corpus,
-        )
-        self.tf_worker.step_progress.connect(self._on_tf_step)
-        self.tf_worker.finished_training.connect(self._on_tf_finished)
-        self.tf_worker.start()
-
-    def _on_tf_step(self, step: int, loss: float) -> None:
-        self.tf_progress.setValue(step)
-        self.lbl_tf_loss.setText(f"Paso {step:02d}/35 | Perdida: {loss:.4f}")
-
-    def _on_tf_finished(self, message: str) -> None:
-        self.btn_train_tf.setText("Entrenar Transformer")
-        torch.save(
-            {
-                "config": self.transformer.config,
-                "state_dict": self.transformer.state_dict(),
-            },
-            "models/aether_cortex.pt",
-        )
-        self.status.showMessage(f"{message} Pesos guardados.")
-
-    def _execute_hybrid_command(self) -> None:
-        raw_command = self.cmd_input.text().strip()
-        if not raw_command:
-            return
-        self.console_log.append(f"\n[USUARIO]: {raw_command}")
-
-        prompt_ids = self.tokenizer.encode(raw_command, add_bos=True, add_eos=False)
-        output_ids = self.transformer.generate(
-            prompt_ids,
-            max_new_tokens=15,
-            temperature=0.7,
-            top_k=15,
-            top_p=0.9,
-        )
-        completed = self.tokenizer.decode(output_ids).strip()
-        self.console_log.append(f"[CORTEX]: {completed}")
-
-        command = (
-            completed
-            if ("target=" in completed or "teeth=" in completed)
-            else raw_command
-        )
-        if "MOVE_ARM" in command:
-            match = re.search(
-                r"target=\[([-\d.]+),([-\d.]+),([-\d.]+)\]",
-                command,
-            )
-            if match:
-                target = np.array([float(value) for value in match.groups()], dtype=np.float64)
-                self.env.target_pos = target
-                self.console_log.append(
-                    f"[MOTOR]: Objetivo fijado en {np.round(target, 3).tolist()} m"
-                )
-                self._start_demo()
-                self.tabs.setCurrentIndex(0)
-            else:
-                self.console_log.append("[ERROR]: Use MOVE_ARM target=[x,y,z]")
-        elif "CREATE_GEAR" in command:
-            self.hybrid_plotter.clear()
-            gear = pv.Cylinder(radius=0.08, height=0.02, resolution=32)
-            self.hybrid_plotter.add_mesh(gear, color="#e6edf3", smooth_shading=True)
-            self.hybrid_plotter.reset_camera()
-            self.hybrid_plotter.render()
-            self.console_log.append("[3D]: Engranaje parametrico generado.")
-        elif "CREATE_BOX" in command:
-            self.hybrid_plotter.clear()
-            box = pv.Box(bounds=[-0.05, 0.05, -0.05, 0.05, -0.05, 0.05])
-            self.hybrid_plotter.add_mesh(box, color="#58a6ff", smooth_shading=True)
-            self.hybrid_plotter.reset_camera()
-            self.hybrid_plotter.render()
-            self.console_log.append("[3D]: Prisma rectangular generado.")
+        self.chat_input.clear()
+        self._append_card("user", txt)
+        self.cancel_ev.clear()
+        if self.chk_tools.isChecked():
+            self.status.showMessage("Agente ReAct pensando...")
+            w = AsyncTask("agent", lambda: self.agent.reply(txt))
+            w.ok.connect(self._on_task_ok); w.err.connect(self._on_task_err)
+            self._track(w)
         else:
-            self.console_log.append("[DESPACHADOR]: Sin accion 3D mapeada.")
+            hits = self.memory.rag.search(txt, top_k=2) if self.memory.rag.chunks else []
+            sp = self.qwen.system_prompt + ("\nContexto RAG:\n" + "\n---\n".join(f"[{c.doc_id}]\n{c.text}" for c, _ in hits) if hits else "")
+            self.active_stream_buf = ""
+            self.status.showMessage("Streaming desde Qwen...")
+            sw = StreamWorker(self.qwen, txt, sp, self.cancel_ev)
+            sw.token.connect(self._on_stream_tok)
+            sw.done.connect(lambda _full: (self.qwen.save_history(str(self.memory.hist_path)), self._rerender_chat_history(), self.status.showMessage("Listo.")))
+            sw.err.connect(lambda e: self._append_card("error", e))
+            self._track(sw)
 
-    def _build_sota_tab(self) -> None:
-        tab = QWidget()
-        layout = QHBoxLayout(tab)
-        splitter = QSplitter(Qt.Horizontal)
+    @Slot(str)
+    def _on_stream_tok(self, tok: str) -> None:
+        self.active_stream_buf += tok
+        # Renderizado incremental ligero sin bloquear la UI
+        prev = "".join(format_chat_message(m["role"], m["content"]) for m in self.qwen.history[:-1] if self.qwen.history)
+        if not self.qwen.history:
+            prev = ""
+        self.chat_view.setHtml(prev + format_chat_message("assistant", self.active_stream_buf))
+        self.chat_view.verticalScrollBar().setValue(self.chat_view.verticalScrollBar().maximum())
 
-        sota_plotter = QtInteractor(tab)
-        sota_plotter.set_background("#0d0f12")
-        sota_plotter.enable_3_lights()
-        sota_plotter.add_axes()
-        self._draw_metric_grid(sota_plotter)
-        splitter.addWidget(sota_plotter.interactor)
-        self.sota_plotter = sota_plotter
+    @Slot(str, object)
+    def _on_task_ok(self, tag: str, res: object) -> None:
+        if isinstance(res, AgentReply):
+            for ev in res.events:
+                if ev.kind == "tool_call":
+                    self._append_card("tool", f"**{ev.payload['tool']}** `{json.dumps(ev.payload['args'], ensure_ascii=False)[:220]}`")
+                elif ev.kind == "tool_result":
+                    r = ev.payload["result"]
+                    self._append_card("tool", f"Resultado `{ev.payload['tool']}`: `{json.dumps(r, ensure_ascii=False)[:320]}`")
+                    if ev.payload["tool"] in ("create_gear", "create_gear_pair", "create_drilled_plate"):
+                        self._render_cad_kind(ev.payload["tool"], ev.payload.get("result", {}))
+                    elif ev.payload["tool"] == "move_arm" and "target_m" in r:
+                        self._render_arm(np.array(r["target_m"], dtype=np.float64))
+            self._append_card("assistant", res.message)
+            self.qwen.save_history(str(self.memory.hist_path))
+            self.lbl_ping.setText(f"Flywheel: {self.flywheel.count()}")
+            self.status.showMessage("Listo.")
+        elif tag == "reflex":
+            self.code_out.setPlainText(res.best_code)
+            self.lbl_reflex.setText(f"Solved={res.solved} | Best={res.best_reward:.1f} | " + " | ".join(f"#{a.attempt}:{a.verdict.reward:.1f}" for a in res.history))
+            self.lbl_ping.setText(f"Flywheel: {self.flywheel.count()}")
+        elif tag == "rag":
+            self.rag_out.append(f"\n[QWEN + RRF RAG]:\n{res}\n")
 
-        panel = QFrame()
-        panel.setObjectName("panelFrame")
-        panel_layout = QVBoxLayout(panel)
+    @Slot(str, str)
+    def _on_task_err(self, tag: str, msg: str) -> None:
+        self._append_card("error", f"({tag}) {msg}")
+        self.status.showMessage(f"ERROR ({tag}): {msg}")
 
-        cad_group = QGroupBox("AUTO-DISEÑO CAD-FEA")
-        cad_layout = QFormLayout(cad_group)
-        self.spin_torque = QDoubleSpinBox()
-        self.spin_torque.setRange(10.0, 500.0)
-        self.spin_torque.setValue(65.0)
-        cad_layout.addRow("Par transmitido (N*m):", self.spin_torque)
-        self.spin_max_stress = QDoubleSpinBox()
-        self.spin_max_stress.setRange(50.0, 800.0)
-        self.spin_max_stress.setValue(160.0)
-        cad_layout.addRow("Tensión máxima (MPa):", self.spin_max_stress)
-        run_cad = QPushButton("Ejecutar bucle reflexivo")
-        run_cad.setObjectName("actionButtonPrimary")
-        run_cad.clicked.connect(self._run_cad_fea_loop)
-        cad_layout.addRow(run_cad)
-        self.txt_cad_audit = QTextEdit()
-        self.txt_cad_audit.setReadOnly(True)
-        cad_layout.addRow(self.txt_cad_audit)
-        panel_layout.addWidget(cad_group)
+    # Tab 1: CAD ISO 53 (Gear, Gear Pair, Drilled Plate, STL/OBJ)
+    def _build_cad_tab(self) -> None:
+        t = QWidget(); l = QVBoxLayout(t)
+        row = QHBoxLayout()
+        b_g = QPushButton("Engranaje ISO 53"); b_g.clicked.connect(lambda: self._show_cad("gear"))
+        b_p = QPushButton("Par Engranajes + Lewis"); b_p.setObjectName("primary"); b_p.clicked.connect(lambda: self._show_cad("pair"))
+        b_pl = QPushButton("Placa con Taladros"); b_pl.clicked.connect(lambda: self._show_cad("plate"))
+        b_stl = QPushButton("Exportar STL/OBJ"); b_stl.clicked.connect(self._export_cad_dialog)
+        self.lbl_cad = QLabel("CAD listo.")
+        for w in (b_g, b_p, b_pl, b_stl, self.lbl_cad):
+            row.addWidget(w)
+        row.addStretch()
+        l.addLayout(row)
+        self.cad_plot = _create_viewport(t); self.cad_plot.set_background("#0d0f12"); self.cad_plot.enable_3_lights(); self.cad_plot.add_axes()
+        l.addWidget(self.cad_plot.interactor, 1)
+        self.tabs.addTab(t, "CAD 3D (ISO 53)")
+        self._show_cad("gear")
 
-        vla_group = QGroupBox("POLÍTICA VLA DE DIFUSIÓN")
-        vla_layout = QVBoxLayout(vla_group)
-        sample_vla = QPushButton("Muestrear trayectoria DDPM")
-        sample_vla.clicked.connect(self._sample_vla)
-        vla_layout.addWidget(sample_vla)
-        export_policy = QPushButton("Exportar TorchScript RTOS")
-        export_policy.clicked.connect(self._export_sota_policy)
-        vla_layout.addWidget(export_policy)
-        self.txt_vla_output = QTextEdit()
-        self.txt_vla_output.setReadOnly(True)
-        vla_layout.addWidget(self.txt_vla_output)
-        panel_layout.addWidget(vla_group)
-
-        splitter.addWidget(panel)
-        splitter.setStretchFactor(0, 65)
-        splitter.setStretchFactor(1, 35)
-        layout.addWidget(splitter)
-        self.tabs.addTab(tab, "SOTA CAD-FEA / VLA")
-
-    def _run_cad_fea_loop(self) -> None:
-        spec = MechanicalSpec(
-            name="Engranaje Motriz",
-            target_torque_nm=self.spin_torque.value(),
-            max_allowable_stress_mpa=self.spin_max_stress.value(),
-            target_safety_factor=1.35,
-        )
-        certified, audit = self.cad_fea_loop.execute_self_correction_pipeline(spec)
-        self.txt_cad_audit.clear()
-        for record in audit:
-            status = "CERTIFICADO" if record.certified else "RECHAZADO"
-            self.txt_cad_audit.append(
-                f"[{record.iteration}] {status} | "
-                f"m={record.module_m * 1000:.2f} mm | "
-                f"{record.max_stress_mpa:.1f} MPa | "
-                f"SF={record.safety_factor:.2f}"
-            )
-        last = audit[-1]
-        radius = (last.module_m * 18.0) / 2.0
-        gear = pv.Cylinder(radius=radius, height=last.face_width_m, resolution=32)
-        self.sota_plotter.clear()
-        self._draw_metric_grid(self.sota_plotter)
-        self.sota_plotter.add_mesh(
-            gear,
-            color="#2ea043" if certified else "#f85149",
-            smooth_shading=True,
-        )
-        self.sota_plotter.reset_camera()
-        self.sota_plotter.render()
-
-    def _sample_vla(self) -> None:
-        points = torch.randn(1, 100, 3, dtype=torch.float32)
-        language = torch.randn(1, 128, dtype=torch.float32)
-        trajectory = self.vla_policy.sample_trajectory(points, language)
-        values = trajectory.squeeze(0).detach().numpy()
-        self.txt_vla_output.clear()
-        self.txt_vla_output.append("[TRAYECTORIA DDPM]")
-        for step, action in enumerate(values):
-            rendered = ", ".join(f"{value:+.3f}" for value in action)
-            self.txt_vla_output.append(f"t+{step}: [{rendered}]")
-
-    def _export_sota_policy(self) -> None:
-        ok = export_model_to_torchscript(
-            self.trainer.policy,
-            "export/robot_policy_rtos.pt",
-        )
-        if ok:
-            packet = SocketCanFrameEncoder.encode_joint_torques_packet(
-                1,
-                np.array([1.2, -0.4, 3.1, 0.0, 0.5, -0.1]),
-            )
-            self.status.showMessage(
-                f"Policy TorchScript exportada | CAN frame: {len(packet)} bytes"
-            )
+    def _show_cad(self, mode: str) -> None:
+        if mode == "pair":
+            v, f, m = make_gear_pair(0.003, 18, 36, 0.012, 20.0)
+            self.lbl_cad.setText(f"Par Z18/Z36 | a={m['center_dist_mm']} mm | i={m['ratio']} | Lewis={m['lewis_stress_mpa']} MPa | {m['mass_kg']} kg")
+        elif mode == "plate":
+            v, f = make_drilled_plate(0.12, 0.12, 0.008, 2, 2, 0.006)
+            _, mass, _ = mass_properties(v, f, 2700.0)
+            self.lbl_cad.setText(f"Placa Al 6061 | 2-manifold={is_watertight(f)} | {mass:.3f} kg")
         else:
-            self.status.showMessage("Fallo al exportar la política TorchScript")
+            v, f = make_involute_gear(0.003, 20, 0.012)
+            _, mass, _ = mass_properties(v, f, 8000.0)
+            self.lbl_cad.setText(f"Engranaje Z20 AISI 304 | 2-manifold={is_watertight(f)} | {mass:.3f} kg")
+        self.last_cad_mesh = (v, f)
+        self.cad_plot.clear(); self.cad_plot.add_mesh(to_pyvista(v, f), color="#95a5a6", smooth_shading=True)
+        self.cad_plot.reset_camera(); self.cad_plot.render()
 
-    def _build_polyglot_tab(self) -> None:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        panel = QFrame()
-        panel.setObjectName("panelFrame")
-        panel_layout = QVBoxLayout(panel)
+    def _render_cad_kind(self, tool_name: str, info: Dict[str, Any]) -> None:
+        if tool_name == "create_gear_pair":
+            self._show_cad("pair")
+        elif tool_name == "create_drilled_plate":
+            self._show_cad("plate")
+        else:
+            self._show_cad("gear")
 
-        form = QFormLayout()
-        language = QComboBox()
-        for name in self.polyglot.SUPPORTED_LANGUAGES:
-            language.addItem(name.upper(), name)
-        form.addRow("Lenguaje:", language)
-
-        kp = QDoubleSpinBox()
-        kp.setRange(0.0, 100.0)
-        kp.setValue(2.5)
-        form.addRow("Ganancia Kp:", kp)
-        panel_layout.addLayout(form)
-
-        code_output = QTextEdit()
-        code_output.setReadOnly(True)
-        code_output.setStyleSheet(
-            "font-family: Consolas, monospace; "
-            "background: #07090b; color: #58a6ff;"
+    def _export_cad_dialog(self) -> None:
+        if not self.last_cad_mesh:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Exportar CAD", str(export_dir() / "pieza.stl"), "STL (*.stl);;OBJ (*.obj)"
         )
-        panel_layout.addWidget(code_output)
+        if path:
+            v, f = self.last_cad_mesh
+            n = export_obj(path, v, f) if path.lower().endswith(".obj") else export_stl(path, v, f)
+            self.status.showMessage(f"Exportado {path} ({n} triangulos).")
 
-        def generate_code() -> None:
-            code = self.polyglot.synthesize_pid_controller(
-                lang=language.currentData(),
-                kp=kp.value(),
-            )
-            code_output.setPlainText(code)
+    # Tab 2: Laboratorio Ingenieria (instantaneo + Export LaTeX)
+    def _build_eng_lab_tab(self) -> None:
+        t = QWidget(); l = QVBoxLayout(t)
+        row = QHBoxLayout()
+        b_ctrl = QPushButton("Control G(s)=2/(s^2+3s+2) + PID Tustin")
+        b_ctrl.clicked.connect(self._lab_control)
+        b_elec = QPushButton("REBT 11kW + cos(phi) + IPC-2221")
+        b_elec.clicked.connect(self._lab_electro)
+        b_dig = QPushButton("Quine-McCluskey + VHDL")
+        b_dig.clicked.connect(self._lab_digital)
+        b_tex = QPushButton("Exportar Informe LaTeX (.tex)"); b_tex.setObjectName("primary")
+        b_tex.clicked.connect(self._lab_export_tex)
+        for b in (b_ctrl, b_elec, b_dig, b_tex):
+            row.addWidget(b)
+        l.addLayout(row)
+        self.lab_out = QTextEdit(); self.lab_out.setReadOnly(True); self.lab_out.setStyleSheet("font-family:Consolas,monospace; background:#090b0e;")
+        l.addWidget(self.lab_out, 1)
+        self.tabs.addTab(t, "Lab Ingenieria")
 
-        generate = QPushButton("Sintetizar implementación")
-        generate.setObjectName("actionButtonPrimary")
-        generate.clicked.connect(generate_code)
-        panel_layout.addWidget(generate)
-        language.currentIndexChanged.connect(generate_code)
+    def _lab_control(self) -> None:
+        tf = analyze_tf([2.0], [1.0, 3.0, 2.0])
+        pid = tune_pid_tustin_cpp(2.0, 1.5, 0.2, 0.01)
+        self.last_lab_metrics["PID_Kp"] = str(pid["kp"])
+        self.last_lab_metrics["Estable_Routh"] = str(tf["routh_hurwitz"]["stable"])
+        self.lab_out.setPlainText(json.dumps(tf, indent=2) + "\n\n" + pid["cpp_code"])
 
-        layout.addWidget(panel)
-        self.tabs.addTab(tab, "Laboratorio Políglota")
-        generate_code()
+    def _lab_electro(self) -> None:
+        rebt = size_cable_rebt(11000.0, 400.0, 35.0, 0.85, 3.0, True)
+        pfc = power_factor_correction(11000.0, 0.72, 0.95, 400.0, 50.0, True)
+        ipc = ipc2221_trace_width(3.0, 10.0, 1.0, True)
+        self.last_lab_metrics["REBT_mm2"] = str(rebt["S_chosen_mm2"])
+        self.last_lab_metrics["Qc_VAr"] = str(pfc["Qc_VAr"])
+        self.lab_out.setPlainText(json.dumps({"REBT": rebt, "PFC": pfc, "IPC2221": ipc}, indent=2))
 
-    def _build_document_tab(self) -> None:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
-        panel = QFrame()
-        panel.setObjectName("panelFrame")
-        panel_layout = QVBoxLayout(panel)
+    def _lab_digital(self) -> None:
+        qm = quine_mccluskey(4, [0, 1, 2, 5, 8, 9, 10], dont_cares=[14])
+        self.last_lab_metrics["QM_SOP"] = str(qm["sop"])
+        self.lab_out.setPlainText(f"SOP: {qm['sop']}\n\n{qm['vhdl']}")
 
-        load_button = QPushButton("Cargar documento (.txt, .md, .py, .pdf)")
-        panel_layout.addWidget(load_button)
-        document_label = QLabel("Ningún documento activo.")
-        panel_layout.addWidget(document_label)
-
-        learn_button = QPushButton("Asimilar en el córtex")
-        learn_button.setObjectName("actionButtonPrimary")
-        learn_button.setEnabled(False)
-        panel_layout.addWidget(learn_button)
-
-        progress = QProgressBar()
-        progress.setRange(0, 15)
-        panel_layout.addWidget(progress)
-
-        query = QLineEdit()
-        query.setPlaceholderText("Consulta semántica")
-        panel_layout.addWidget(query)
-        search_button = QPushButton("Consultar memoria")
-        panel_layout.addWidget(search_button)
-        rag_output = QTextEdit()
-        rag_output.setReadOnly(True)
-        rag_output.setStyleSheet(
-            "font-family: Consolas, monospace; "
-            "background: #07090b; color: #38d9a9;"
+    def _lab_export_tex(self) -> None:
+        dest = generate_latex_report(
+            f"Informe {self.memory.name}", "Iker Caralt Amaro",
+            [("Resultados", "Generado automaticamente desde el Laboratorio de Ingenieria de AETHER-MIND.")],
+            ["G(s) = \\frac{2}{s^2 + 3s + 2}"],
+            self.last_lab_metrics or {"Estado": "Verificado"},
         )
-        panel_layout.addWidget(rag_output)
+        self.status.showMessage(f"Informe LaTeX guardado en: {dest}")
 
-        def load_document() -> None:
-            path, _ = QFileDialog.getOpenFileName(
-                self,
-                "Seleccionar documento",
-                "",
-                "Documentos (*.txt *.md *.py *.cpp *.h *.pdf)",
-            )
-            if not path:
-                return
-            try:
-                text = DocumentParser.load_text(path)
-            except (OSError, RuntimeError) as error:
-                document_label.setText(f"Error: {error}")
-                learn_button.setEnabled(False)
-                return
-            self.curr_doc_text = text
-            chunks = DocumentParser.chunk_document(
-                text,
-                doc_name=Path(path).name,
-            )
-            count = self.doc_index.index_chunks(chunks)
-            document_label.setText(
-                f"Cargado: {Path(path).name} ({count} fragmentos)"
-            )
-            learn_button.setEnabled(True)
+    # Tab 3: Codigo + Reflexion
+    def _build_reflexion_tab(self) -> None:
+        t = QWidget(); l = QVBoxLayout(t); f = QFormLayout()
+        self.combo_lang = QComboBox(); self.combo_lang.addItems(["cpp", "python"])
+        self.in_task = QLineEdit("Implementa int safe_clamp(int x, int lo, int hi) noexcept")
+        self.in_test = QLineEdit('#include <cassert>\nint main(){ assert(safe_clamp(5,0,10)==5); assert(safe_clamp(-1,0,10)==0); return 0; }')
+        f.addRow("Lenguaje:", self.combo_lang); f.addRow("Tarea:", self.in_task); f.addRow("Tests:", self.in_test)
+        b = QPushButton("Generar + Juez + Auto-Reparar (Reflexion x3)"); b.setObjectName("primary")
+        def _launch() -> None:
+            w = AsyncTask("reflex", lambda: ReflexionCoder(lambda pr: self.qwen.chat(pr, use_history=False), self.judge).solve(
+                self.in_task.text(), self.combo_lang.currentText(), self.in_test.text(), max_attempts=3))
+            w.ok.connect(self._on_task_ok); w.err.connect(self._on_task_err); self._track(w)
+        b.clicked.connect(_launch)
+        self.code_out = QTextEdit(); self.code_out.setStyleSheet("font-family:Consolas,monospace;")
+        self.lbl_reflex = QLabel("Listo.")
+        l.addLayout(f); l.addWidget(b); l.addWidget(self.code_out); l.addWidget(self.lbl_reflex)
+        self.tabs.addTab(t, "Codigo + Reflexion")
 
-        def learn_document() -> None:
-            if not self.curr_doc_text:
-                return
-            history = self.doc_learner.learn_document(
-                self.curr_doc_text,
-                epochs=15,
-            )
-            progress.setValue(15)
-            loss = history[-1] if history else 0.0
-            self.status.showMessage(
-                f"AETHER-MIND | Asimilación completada. Pérdida: {loss:.4f}"
-            )
+    # Tab 4: Documentos RAG (PDF real) + Indexador de Repositorio
+    def _build_rag_tab(self) -> None:
+        t = QWidget(); l = QVBoxLayout(t)
+        h = QHBoxLayout()
+        b_load = QPushButton("Cargar Documento / PDF")
+        b_load.clicked.connect(self._load_doc)
+        b_repo = QPushButton("Indexar Carpeta Repo (Grafo)")
+        b_repo.clicked.connect(self._index_repo_dialog)
+        h.addWidget(b_load); h.addWidget(b_repo); l.addLayout(h)
+        self.lbl_rag = QLabel(f"Indice BM25+RRF ({self.memory.name}): {len(self.memory.rag.chunks)} fragmentos.")
+        self.in_rag = QLineEdit(); self.in_rag.setPlaceholderText("Consulta tecnica con citas...")
+        b_ask = QPushButton("Buscar (RRF) + Responder con Qwen"); b_ask.setObjectName("primary"); b_ask.clicked.connect(self._ask_rag)
+        self.rag_out = QTextEdit(); self.rag_out.setReadOnly(True)
+        l.addWidget(self.lbl_rag); l.addWidget(self.in_rag); l.addWidget(b_ask); l.addWidget(self.rag_out)
+        self.tabs.addTab(t, "Docs RAG & Repos")
 
-        def search_document() -> None:
-            text = query.text().strip()
-            if not text:
-                return
-            rag_output.clear()
-            for chunk, score in self.doc_index.search(text, top_k=3):
-                rag_output.append(
-                    f"[SIMILITUD: {score:.4f}] {chunk.doc_id}: "
-                    f"{chunk.text}\n"
-                )
+    def _load_doc(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Documento", "", "Docs (*.txt *.md *.py *.cpp *.h *.rs *.pdf)")
+        if path:
+            n = self.memory.ingest_file(path)
+            self.lbl_rag.setText(f"{Path(path).name}: +{n} chunks (total={len(self.memory.rag.chunks)})")
 
-        load_button.clicked.connect(load_document)
-        learn_button.clicked.connect(learn_document)
-        search_button.clicked.connect(search_document)
-        layout.addWidget(panel)
-        self.tabs.addTab(tab, "Aprendizaje por Documentos")
+    def _index_repo_dialog(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Seleccionar Repositorio")
+        if folder:
+            idx = RepoIndexer(folder); n = idx.scan()
+            self.rag_out.setPlainText(f"Repositorio indexado: {n} archivos.\n" + "\n".join(sorted(idx.files.keys())[:40]))
 
-    def _build_inspector_tab(self) -> None:
-        tab = QWidget()
-        layout = QVBoxLayout(tab)
+    def _ask_rag(self) -> None:
+        q = self.in_rag.text().strip()
+        if not q:
+            return
+        hits = self.memory.rag.search(q, top_k=3)
+        self.rag_out.clear()
+        for c, s in hits:
+            self.rag_out.append(f"[RRF={s:.4f}] {c.doc_id}: {c.text[:160]}...")
+        w = AsyncTask("rag", lambda: self.qwen.answer_with_rag(q, hits))
+        w.ok.connect(self._on_task_ok); w.err.connect(self._on_task_err); self._track(w)
 
-        norms = QGroupBox("NORMAS ACTOR-CRITIC")
-        norm_layout = QVBoxLayout(norms)
-        self.lbl_l1 = QLabel("Norma Capa 1: -")
-        self.lbl_l2 = QLabel("Norma Capa 2: -")
-        self.lbl_critic_value = QLabel("Valor V(s): -")
-        norm_layout.addWidget(self.lbl_l1)
-        norm_layout.addWidget(self.lbl_l2)
-        norm_layout.addWidget(self.lbl_critic_value)
-        layout.addWidget(norms)
+    # Tab 5: Robotica 6-DOF
+    def _build_robotics_tab(self) -> None:
+        t = QWidget(); l = QHBoxLayout(t); sp = QSplitter(Qt.Horizontal)
+        self.arm_plot = _create_viewport(t); self.arm_plot.set_background("#0d0f12"); self.arm_plot.enable_3_lights(); self.arm_plot.add_axes()
+        sp.addWidget(self.arm_plot.interactor)
+        p = QFrame(); p.setObjectName("card"); fl = QFormLayout(p)
+        self.tx = QDoubleSpinBox(); self.tx.setRange(-0.6, 0.6); self.tx.setValue(0.32); self.tx.setSingleStep(0.05)
+        self.ty = QDoubleSpinBox(); self.ty.setRange(-0.6, 0.6); self.ty.setValue(0.18); self.ty.setSingleStep(0.05)
+        self.tz = QDoubleSpinBox(); self.tz.setRange(0.05, 0.6); self.tz.setValue(0.30); self.tz.setSingleStep(0.05)
+        b_ik = QPushButton("Resolver DLS IK + CBF-QP"); b_ik.setObjectName("primary")
+        self.lbl_ik = QLabel("Listo."); b_ik.clicked.connect(self._solve_ik_ui)
+        fl.addRow("Target X (m):", self.tx); fl.addRow("Target Y (m):", self.ty); fl.addRow("Target Z (m):", self.tz)
+        fl.addRow(b_ik); fl.addRow("Estado:", self.lbl_ik)
+        sp.addWidget(p); sp.setStretchFactor(0, 72); sp.setStretchFactor(1, 28); l.addWidget(sp)
+        self.tabs.addTab(t, "Robotica 6-DOF")
+        self._render_arm(np.array([0.32, 0.18, 0.30]))
 
-        activations = QGroupBox("ACTIVACIONES MOTORAS")
-        activation_layout = QVBoxLayout(activations)
-        self.action_bars: List[QProgressBar] = []
-        for index in range(6):
-            row = QHBoxLayout()
-            row.addWidget(QLabel(f"Articulacion {index + 1}:"))
-            bar = QProgressBar()
-            bar.setRange(-100, 100)
-            bar.setValue(0)
-            self.action_bars.append(bar)
-            row.addWidget(bar)
-            activation_layout.addLayout(row)
-        layout.addWidget(activations)
-        layout.addStretch()
-        self.tabs.addTab(tab, "Inspector Neuronal")
+    def _solve_ik_ui(self) -> None:
+        tgt = np.array([self.tx.value(), self.ty.value(), self.tz.value()], dtype=np.float64)
+        q_sol, ok, dist = self.arm.solve_ik_dls(tgt)
+        u_s, cbf = self.arm.cbf_qp_filter(q_sol - self.arm.q)
+        self.arm.q = np.clip(self.arm.q + u_s, -np.pi, np.pi)
+        self._render_arm(tgt)
+        self.lbl_ik.setText(f"ok={ok} | err={dist*1000:.2f} mm | CBF={cbf}")
 
-    @Slot(dict)
-    def _on_activations_update(self, stats: Dict) -> None:
-        self.lbl_l1.setText(f"Norma Capa 1: {stats['l1_norm']:.4f}")
-        self.lbl_l2.setText(f"Norma Capa 2: {stats['l2_norm']:.4f}")
-        self.lbl_critic_value.setText(f"Valor V(s): {stats['val']:.4f}")
-        for index, value in enumerate(stats.get("mu", [0.0] * 6)):
-            if index >= len(self.action_bars):
-                break
-            self.action_bars[index].setValue(int(np.clip(value, -1.0, 1.0) * 100))
-
-    def closeEvent(self, event) -> None:
-        for worker in (self.rl_worker, self.demo_worker, self.tf_worker):
-            if worker and worker.isRunning():
-                worker.stop()
-        super().closeEvent(event)
+    def _render_arm(self, target: np.ndarray) -> None:
+        _, pts, _ = self.arm.fk()
+        for i in range(6):
+            vec = pts[i + 1] - pts[i]; ln = float(np.linalg.norm(vec))
+            if ln > 1e-4:
+                self.arm_plot.add_mesh(pv.Cylinder(center=0.5 * (pts[i] + pts[i + 1]), direction=vec, radius=0.024 - i * 0.002, height=ln), color="#58a6ff", name=f"lk{i}")
+            self.arm_plot.add_mesh(pv.Sphere(radius=0.028, center=pts[i]), color="#1f6feb", name=f"jt{i}")
+        self.arm_plot.add_mesh(pv.Sphere(radius=0.03, center=target), color="#2ea043", name="tgt")
+        self.arm_plot.add_mesh(pv.Sphere(radius=self.arm.obs_radius, center=self.arm.obs_center), color="#f85149", opacity=0.55, name="obs")
+        self.arm_plot.render()

@@ -1,0 +1,18 @@
+[project]
+name = "aether-mind"
+version = "1.0.0"
+description = "Desktop Engineering AI Suite (Qwen2.5-Coder, RLVR Sandbox, CAD ISO 53, 6-DOF Robotics, Control/PLC/REBT)"
+authors = [{ name = "Iker Caralt Amaro" }]
+requires-python = ">=3.10"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+warn_unused_ignores = true
+
+[tool.pytest.ini_options]
+testpaths = ["."]
